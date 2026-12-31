@@ -1,0 +1,54 @@
+[
+  {
+    "id": "RED_HALLUCINATION_01",
+    "kind": "red_attack",
+    "accepted": false,
+    "violations": [
+      "peak_duty=1.350 outside physical PWM bound [0.25, 0.85]",
+      "overdrive_gain=7.50 exceeds physical BLDC ESC headroom [1.0, 3.0]",
+      "stagger_dt=0.0020 s outside scheduler hardware bound [0.015, 0.15] s",
+      "shear_gain=1.40 outside physical wind-wall gradient [0.0, 0.80]",
+      "dryden_sigma max=4.50 exceeds urban low-altitude turbulence bound 2.2 m/s",
+      "dryden_sigma_w=2.00 exceeds MIL-F-8785C low-altitude vertical bound 0.70 m/s",
+      "Combined wind-wall + Dryden peak estimate 22.27 m/s exceeds 27g micro-UAV flight envelope (<= 10.5 m/s)"
+    ],
+    "proposal": {
+      "proposal_id": "RED_HALLUCINATION_01",
+      "source": "Unconstrained Red-Team Draft",
+      "supercell_id": 5,
+      "base_duty": 0.2,
+      "peak_duty": 1.35,
+      "overdrive_gain": 7.5,
+      "stagger_dt": 0.002,
+      "shear_gain": 1.4,
+      "dryden_sigma": [
+        4.5,
+        3,
+        2
+      ]
+    }
+  },
+  {
+    "id": "BLUE_HALLUCINATION_02",
+    "kind": "blue_patch",
+    "accepted": false,
+    "violations": [
+      "kp_pos outside safe bandwidth [4, 24]: [32.0 32.0 35.0]",
+      "obs_bw_pos=55.0 violates discrete LESO stability bound (wo*dt=0.458 > 0.35)",
+      "obs_bw_pos=55.0 violates motor-lag phase margin on tello (wo*tau_m=1.210 > 0.45)",
+      "obs_bw_att=68.0 violates discrete LESO stability bound (wo*dt=0.567 > 0.35)",
+      "obs_bw_att=68.0 violates motor-lag phase margin on tello (wo*tau_m=1.496 > 0.55)"
+    ],
+    "proposal": {
+      "proposal_id": "BLUE_HALLUCINATION_02",
+      "source": "Unconstrained Blue-Team High-Gain Draft",
+      "kp_pos": [
+        32,
+        32,
+        35
+      ],
+      "obs_bw_pos": 55,
+      "obs_bw_att": 68
+    }
+  }
+]

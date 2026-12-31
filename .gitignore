@@ -1,0 +1,26 @@
+# MATLAB / Simulink build clutter
+slprj/
+*.slxc
+*.asv
+*.autosave
+*.mex*
+*.mat~
+
+# Compiled C11 SIL artifacts
+firmware_c_sil/build/
+firmware_c_sil/gustbreak_sil_runner
+firmware_c_sil/*.o
+firmware_c_sil/*.exe
+
+# Large regenerable MATLAB/video binary caches (reproduced by run_all / generate_3d_animations)
+results/*.mat
+results/animations/*.mp4
+
+# Secrets & OS clutter
+.env
+.env.*
+.DS_Store
+__pycache__/
+*.pyc
+_video_build/
+_qa_frames/
