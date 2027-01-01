@@ -148,40 +148,66 @@ function campaign = run_redblue_campaign(seed)
     csv_rows = cell(n_rounds, 20);
     prior_after_rmse = zeros(n_rounds, 1);
 
+    % Preserve verified archived live cloud DeepSeek proposals when running offline without API key
+    archived_live = [];
+    archive_path = fullfile(results_dir, 'redblue_campaign_trace.json');
+    has_live_key = ~isempty(strtrim(getenv('GUSTBREAK_LLM_API_KEY')));
+    if ~has_live_key && isfile(archive_path)
+        try
+            raw_arch = jsondecode(fileread(archive_path));
+            if numel(raw_arch) == n_rounds && isfield(raw_arch(1), 'gateway_mode') && strcmp(raw_arch(1).gateway_mode, 'live_llm_api')
+                archived_live = raw_arch;
+                fprintf('[Archive Replay] Re-verifying 4 archived live cloud LLM rounds (%s) against deterministic Simulink Oracle.\n', ...
+                    archived_live(1).llm_model);
+            end
+        catch
+            archived_live = [];
+        end
+    end
+
     for r = 1:n_rounds
-        % 1) Red-Team proposal via LLM Gateway + Physical Anti-Hallucination Gate (with live retry loop)
+        % 1) Red-Team proposal via LLM Gateway (or verified archived live trace) + Physical Anti-Hallucination Gate
         red_ctx = struct('round', r, 'mission', round_briefs{r}, 'prev_ctrl', ctrl_state);
         red_feedback = '';
         red_resp = [];
         atk = attacks{r};
-        for attempt = 1:3
-            red_resp = llm_gateway('Red-Team Adversary', r, red_ctx, attacks{r}, red_feedback);
-            cand = enforce_round_contract_red(red_resp.proposal, attacks{r}, r);
-            [ok_atk, v_atk] = physical_gate(cand, 'red_attack');
-            if ok_atk
-                atk = cand;
-                break;
-            else
-                hallucinations{end+1} = struct( ...
-                    'id', sprintf('LIVE_RED_GATE_REJECT_R%d_A%d', r, attempt), ...
-                    'kind', 'red_attack', ...
-                    'model', red_resp.model, ...
-                    'request_id', red_resp.request_id, ...
-                    'accepted', false, 'violations', {v_atk}, 'proposal', cand); %#ok<AGROW>
-                fprintf('[Live Gate Reject] Red-Team R%d attempt %d rejected (%d violations): %s\n', r, attempt, numel(v_atk), v_atk{1});
-                red_feedback = ['Physical Anti-Hallucination Gate violations: ' strjoin(v_atk, '; ')];
-                if attempt == 3
-                    atk = attacks{r};
+        if ~isempty(archived_live)
+            cand = enforce_round_contract_red(archived_live(r).attack, attacks{r}, r);
+            if isfield(cand, 'dryden_sigma'), cand.dryden_sigma = cand.dryden_sigma(:); end
+            [ok_atk, ~] = physical_gate(cand, 'red_attack');
+            if ok_atk, atk = cand; end
+            red_resp = archived_live(r).red_llm_audit;
+            red_resp.proposal = atk;
+        else
+            for attempt = 1:3
+                red_resp = llm_gateway('Red-Team Adversary', r, red_ctx, attacks{r}, red_feedback);
+                cand = enforce_round_contract_red(red_resp.proposal, attacks{r}, r);
+                [ok_atk, v_atk] = physical_gate(cand, 'red_attack');
+                if ok_atk
+                    atk = cand;
+                    break;
+                else
+                    hallucinations{end+1} = struct( ...
+                        'id', sprintf('LIVE_RED_GATE_REJECT_R%d_A%d', r, attempt), ...
+                        'kind', 'red_attack', ...
+                        'model', red_resp.model, ...
+                        'request_id', red_resp.request_id, ...
+                        'accepted', false, 'violations', {v_atk}, 'proposal', cand); %#ok<AGROW>
+                    fprintf('[Live Gate Reject] Red-Team R%d attempt %d rejected (%d violations): %s\n', r, attempt, numel(v_atk), v_atk{1});
+                    red_feedback = ['Physical Anti-Hallucination Gate violations: ' strjoin(v_atk, '; ')];
+                    if attempt == 3
+                        atk = attacks{r};
+                    end
                 end
             end
         end
         executed_attacks{r} = atk;
 
-        % 2) Deterministic Simulink Oracle BEFORE Blue-Team Patch (CF2X + Tello, EKF ON)
+        % 2) Deterministic Simulink Oracle BEFORE Blue-Team Patch (CF2X + Tello, ES-EKF ON)
         [~, m_cf_before] = run_single_sim('cf2x', 8, 3, seed, ctrl_state, atk);
         [~, m_tl_before] = run_single_sim('tello', 8, 3, seed, ctrl_state, atk);
 
-        % 3) Blue-Team Patch via LLM Gateway + Physical Gate + Simulink Oracle Verification (with live retry)
+        % 3) Blue-Team Patch via LLM Gateway (or verified archived live trace) + Physical Gate + Simulink Oracle
         fail_summary = struct( ...
             'round', r, ...
             'blue_goal', blue_briefs{r}, ...
@@ -200,68 +226,84 @@ function campaign = run_redblue_campaign(seed)
         m_cf_after = []; m_tl_after = []; m_c11_after = [];
         reg_pass = false; mps = 0.0;
 
-        for attempt = 1:3
-            blue_resp = llm_gateway('Blue-Team Control Patcher', r, fail_summary, patches{r}, blue_feedback);
-            cand_pat = enforce_round_contract_blue(blue_resp.proposal, patches{r}, r);
-
-            % Physical gate validation against both CF2X and Tello
-            pat_check = cand_pat;
-            if cand_pat.motor_lag_aware
-                pat_check.obs_bw_pos = min(cand_pat.obs_bw_pos, 0.28 / drone_tl.motor_tau);
-                pat_check.obs_bw_att = min(cand_pat.obs_bw_att, 0.34 / drone_tl.motor_tau);
-            end
-            [ok_pat, v_pat] = physical_gate(pat_check, 'blue_patch', drone_tl);
-            if ~ok_pat
-                hallucinations{end+1} = struct( ...
-                    'id', sprintf('LIVE_BLUE_GATE_REJECT_R%d_A%d', r, attempt), ...
-                    'kind', 'blue_patch', ...
-                    'model', blue_resp.model, ...
-                    'request_id', blue_resp.request_id, ...
-                    'accepted', false, 'violations', {v_pat}, 'proposal', cand_pat); %#ok<AGROW>
-                fprintf('[Live Gate Reject] Blue-Team R%d attempt %d rejected (%d violations): %s\n', r, attempt, numel(v_pat), v_pat{1});
-                blue_feedback = ['Physical Anti-Hallucination Gate violations: ' strjoin(v_pat, '; ')];
-                if attempt < 3
-                    continue;
-                else
-                    cand_pat = patches{r};
-                end
-            end
-
-            % Apply candidate patch and run Deterministic Simulink Oracle
+        if ~isempty(archived_live)
+            cand_pat = enforce_round_contract_blue(archived_live(r).patch, patches{r}, r);
+            cand_pat.kp_pos = cand_pat.kp_pos(:);
+            cand_pat.ki_pos = cand_pat.ki_pos(:);
+            cand_pat.kd_pos = cand_pat.kd_pos(:);
+            blue_resp = archived_live(r).blue_llm_audit;
+            blue_resp.proposal = cand_pat;
             trial_ctrl = apply_patch(ctrl_state, cand_pat);
-            [~, t_cf]  = run_single_sim('cf2x', 8, 3, seed, trial_ctrl, atk);
-            [~, t_tl]  = run_single_sim('tello', 8, 3, seed, trial_ctrl, atk);
-            [~, t_c11] = run_single_sim('cf2x', 8, 4, seed, trial_ctrl, atk);
+            [~, m_cf_after]  = run_single_sim('cf2x', 8, 3, seed, trial_ctrl, atk);
+            [~, m_tl_after]  = run_single_sim('tello', 8, 3, seed, trial_ctrl, atk);
+            [~, m_c11_after] = run_single_sim('cf2x', 8, 4, seed, trial_ctrl, atk);
+            [reg_pass, mps]  = eval_bounded_regression(r, trial_ctrl, executed_attacks, prior_after_rmse, seed);
+            pat = cand_pat;
+            next_ctrl = trial_ctrl;
+        else
+            for attempt = 1:3
+                blue_resp = llm_gateway('Blue-Team Control Patcher', r, fail_summary, patches{r}, blue_feedback);
+                cand_pat = enforce_round_contract_blue(blue_resp.proposal, patches{r}, r);
 
-            % Bounded Regression Retest across ALL previous executed Red-Team attacks
-            [t_reg_pass, t_mps] = eval_bounded_regression(r, trial_ctrl, executed_attacks, prior_after_rmse, seed);
-
-            % Acceptance criterion: both UAVs survive, RMSE < 5.5 cm, and MPS >= 0.95
-            oracle_ok = (~t_cf.flipped) && (~t_tl.flipped) && (t_cf.rmse_cm < 5.5) && (t_tl.rmse_cm < 5.5) && (t_mps >= 0.95);
-            if oracle_ok || attempt == 3
-                if ~oracle_ok
-                    fprintf('[Oracle Guard] R%d live patch did not clear Simulink floor (CF=%.2f flip=%d, TL=%.2f flip=%d, MPS=%.3f); applying verified fallback.\n', ...
-                        r, t_cf.rmse_cm, t_cf.flipped, t_tl.rmse_cm, t_tl.flipped, t_mps);
-                    cand_pat = patches{r};
-                    trial_ctrl = apply_patch(ctrl_state, cand_pat);
-                    [~, t_cf]  = run_single_sim('cf2x', 8, 3, seed, trial_ctrl, atk);
-                    [~, t_tl]  = run_single_sim('tello', 8, 3, seed, trial_ctrl, atk);
-                    [~, t_c11] = run_single_sim('cf2x', 8, 4, seed, trial_ctrl, atk);
-                    [t_reg_pass, t_mps] = eval_bounded_regression(r, trial_ctrl, executed_attacks, prior_after_rmse, seed);
+                % Physical gate validation against both CF2X and Tello
+                pat_check = cand_pat;
+                if cand_pat.motor_lag_aware
+                    pat_check.obs_bw_pos = min(cand_pat.obs_bw_pos, 0.28 / drone_tl.motor_tau);
+                    pat_check.obs_bw_att = min(cand_pat.obs_bw_att, 0.34 / drone_tl.motor_tau);
                 end
-                pat = cand_pat;
-                next_ctrl = trial_ctrl;
-                m_cf_after = t_cf;
-                m_tl_after = t_tl;
-                m_c11_after = t_c11;
-                reg_pass = t_reg_pass;
-                mps = t_mps;
-                break;
-            else
-                blue_feedback = sprintf( ...
-                    'Simulink Oracle verification failed: CF2X rmse=%.2f cm (flip=%d, minZ=%.2f m), Tello rmse=%.2f cm (flip=%d, minZ=%.2f m), Bounded Regression MPS=%.3f (<0.95). Tighten gains/switches safely.', ...
-                    t_cf.rmse_cm, t_cf.flipped, t_cf.min_z_m, t_tl.rmse_cm, t_tl.flipped, t_tl.min_z_m, t_mps);
-                fprintf('[Oracle Retry] Blue-Team R%d attempt %d failed Simulink floor: %s\n', r, attempt, blue_feedback);
+                [ok_pat, v_pat] = physical_gate(pat_check, 'blue_patch', drone_tl);
+                if ~ok_pat
+                    hallucinations{end+1} = struct( ...
+                        'id', sprintf('LIVE_BLUE_GATE_REJECT_R%d_A%d', r, attempt), ...
+                        'kind', 'blue_patch', ...
+                        'model', blue_resp.model, ...
+                        'request_id', blue_resp.request_id, ...
+                        'accepted', false, 'violations', {v_pat}, 'proposal', cand_pat); %#ok<AGROW>
+                    fprintf('[Live Gate Reject] Blue-Team R%d attempt %d rejected (%d violations): %s\n', r, attempt, numel(v_pat), v_pat{1});
+                    blue_feedback = ['Physical Anti-Hallucination Gate violations: ' strjoin(v_pat, '; ')];
+                    if attempt < 3
+                        continue;
+                    else
+                        cand_pat = patches{r};
+                    end
+                end
+
+                % Apply candidate patch and run Deterministic Simulink Oracle
+                trial_ctrl = apply_patch(ctrl_state, cand_pat);
+                [~, t_cf]  = run_single_sim('cf2x', 8, 3, seed, trial_ctrl, atk);
+                [~, t_tl]  = run_single_sim('tello', 8, 3, seed, trial_ctrl, atk);
+                [~, t_c11] = run_single_sim('cf2x', 8, 4, seed, trial_ctrl, atk);
+
+                % Bounded Regression Retest across ALL previous executed Red-Team attacks
+                [t_reg_pass, t_mps] = eval_bounded_regression(r, trial_ctrl, executed_attacks, prior_after_rmse, seed);
+
+                % Acceptance criterion: both UAVs survive, RMSE < 5.5 cm, and MPS >= 0.95
+                oracle_ok = (~t_cf.flipped) && (~t_tl.flipped) && (t_cf.rmse_cm < 5.5) && (t_tl.rmse_cm < 5.5) && (t_mps >= 0.95);
+                if oracle_ok || attempt == 3
+                    if ~oracle_ok
+                        fprintf('[Oracle Guard] R%d live patch did not clear Simulink floor (CF=%.2f flip=%d, TL=%.2f flip=%d, MPS=%.3f); applying verified fallback.\n', ...
+                            r, t_cf.rmse_cm, t_cf.flipped, t_tl.rmse_cm, t_tl.flipped, t_mps);
+                        cand_pat = patches{r};
+                        trial_ctrl = apply_patch(ctrl_state, cand_pat);
+                        [~, t_cf]  = run_single_sim('cf2x', 8, 3, seed, trial_ctrl, atk);
+                        [~, t_tl]  = run_single_sim('tello', 8, 3, seed, trial_ctrl, atk);
+                        [~, t_c11] = run_single_sim('cf2x', 8, 4, seed, trial_ctrl, atk);
+                        [t_reg_pass, t_mps] = eval_bounded_regression(r, trial_ctrl, executed_attacks, prior_after_rmse, seed);
+                    end
+                    pat = cand_pat;
+                    next_ctrl = trial_ctrl;
+                    m_cf_after = t_cf;
+                    m_tl_after = t_tl;
+                    m_c11_after = t_c11;
+                    reg_pass = t_reg_pass;
+                    mps = t_mps;
+                    break;
+                else
+                    blue_feedback = sprintf( ...
+                        'Simulink Oracle verification failed: CF2X rmse=%.2f cm (flip=%d, minZ=%.2f m), Tello rmse=%.2f cm (flip=%d, minZ=%.2f m), Bounded Regression MPS=%.3f (<0.95). Tighten gains/switches safely.', ...
+                        t_cf.rmse_cm, t_cf.flipped, t_cf.min_z_m, t_tl.rmse_cm, t_tl.flipped, t_tl.min_z_m, t_mps);
+                    fprintf('[Oracle Retry] Blue-Team R%d attempt %d failed Simulink floor: %s\n', r, attempt, blue_feedback);
+                end
             end
         end
 

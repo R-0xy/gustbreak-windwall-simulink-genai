@@ -1,5 +1,5 @@
 CC ?= cc
-CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror
+CFLAGS = -std=c11 -O2 -ffp-contract=off -Wall -Wextra -Werror -Wshadow -Wundef
 LDFLAGS = -lm
 
 TARGET = gustbreak_sil_runner

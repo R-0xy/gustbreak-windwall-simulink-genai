@@ -235,11 +235,14 @@ void gb_ladrc_step(gb_ladrc_state_t *st, const gb_ladrc_params_t *p,
     }
 
     /* Tilt-prioritized recovery while inverted */
-    float upright_blend = clampf((b3[2] - 0.1f) / 0.6f, 0.0f, 1.0f);
-    e_R[2] *= upright_blend;
-    if (theta_e > 1.35f) {
-        float t_cap = 0.25f * m * g;
-        if (T_des > t_cap) T_des = t_cap;
+    float upright_blend = 1.0f;
+    if (p->enable_tilt_priority != 0) {
+        upright_blend = clampf((b3[2] - 0.1f) / 0.6f, 0.0f, 1.0f);
+        e_R[2] *= upright_blend;
+        if (b3[2] < 0.05f) {
+            float t_cap = 0.25f * m * g;
+            if (T_des > t_cap) T_des = t_cap;
+        }
     }
 
     /* 5. Inner LADRC Angular-Rate Law: w_cmd = -k_att * e_R, tau = J*(wc*(w_cmd - w_hat) - d_ang) + gyro */
@@ -249,8 +252,10 @@ void gb_ladrc_step(gb_ladrc_state_t *st, const gb_ladrc_params_t *p,
         float alpha_cmd = p->wc_rate[i] * (w_cmd - st->w_hat[i]) - upright_blend * st->d_ang[i];
         tau_des[i] = J[i] * alpha_cmd + gyro[i];
     }
-    float max_tau_z = 0.28f * (2.0f * p->km * p->max_rpm_sq);
-    tau_des[2] = clampf(tau_des[2], -max_tau_z, max_tau_z);
+    if (p->enable_tilt_priority != 0) {
+        float max_tau_z = 0.28f * (2.0f * p->km * p->max_rpm_sq);
+        tau_des[2] = clampf(tau_des[2], -max_tau_z, max_tau_z);
+    }
 
     float wrench_des[4] = {T_des, tau_des[0], tau_des[1], tau_des[2]};
 

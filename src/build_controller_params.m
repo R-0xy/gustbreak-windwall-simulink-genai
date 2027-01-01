@@ -80,6 +80,7 @@ function ctrl = build_controller_params(drone, overrides)
     ctrl.c11.enable_dob = 1.0;
     ctrl.c11.enable_antiwindup = 1.0;
     ctrl.c11.enable_airmode = 1.0;
+    ctrl.c11.enable_tilt_priority = 1.0;
 
     %% Apply optional GenAI Blue-Team / ablation overrides
     if isfield(overrides, 'kp_pos'), ctrl.geo.kp_pos = overrides.kp_pos(:); ctrl.c11.kp_pos = overrides.kp_pos(:); end
@@ -113,7 +114,9 @@ function ctrl = build_controller_params(drone, overrides)
     end
     if isfield(overrides, 'enable_tilt_priority')
         ctrl.geo.enable_tilt_priority = double(overrides.enable_tilt_priority);
+        ctrl.c11.enable_tilt_priority = double(overrides.enable_tilt_priority);
     else
         ctrl.geo.enable_tilt_priority = 1.0;
+        ctrl.c11.enable_tilt_priority = 1.0;
     end
 end

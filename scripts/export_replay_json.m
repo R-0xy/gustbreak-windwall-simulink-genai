@@ -40,6 +40,11 @@ function export_replay_json()
     payload.scenarios = scenarios;
     payload.sil_summary = table2struct(sil_rep.table);
     payload.redblue_summary = table2struct(campaign.table);
+    mc_mat = fullfile(results_dir, 'monte_carlo_results.mat');
+    if isfile(mc_mat)
+        S_mc = load(mc_mat);
+        payload.monte_carlo_summary = S_mc.mc.stats;
+    end
 
     out_json = fullfile(results_dir, 'replay_data.json');
     fid = fopen(out_json, 'w');

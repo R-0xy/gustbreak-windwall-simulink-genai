@@ -44,9 +44,10 @@ typedef struct {
     float max_tilt_rad;   /* Tilt clamp [rad] */
     float max_d_acc[3];   /* Translational disturbance acc clamp [m/s^2] */
     float max_d_ang[3];   /* Rotational disturbance ang-acc clamp [rad/s^2] */
-    int32_t enable_dob;       /* 1 = enable dual LESO, 0 = disable */
-    int32_t enable_antiwindup;/* 1 = realizable wrench feedback */
-    int32_t enable_airmode;   /* 1 = attitude-priority Airmode desaturation */
+    int32_t enable_dob;          /* 1 = enable dual LESO, 0 = disable */
+    int32_t enable_antiwindup;   /* 1 = realizable wrench feedback */
+    int32_t enable_airmode;      /* 1 = attitude-priority Airmode desaturation */
+    int32_t enable_tilt_priority;/* 1 = tilt-prioritized yaw blending + thrust cap */
 } gb_ladrc_params_t;
 
 typedef struct {

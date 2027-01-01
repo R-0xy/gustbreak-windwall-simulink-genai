@@ -22,6 +22,7 @@ function m = compute_flight_metrics(sim_out, cfg)
     f_hat      = extract_sig(sim_out, 'f_hat_log', 3, t);
     tau_hat    = extract_sig(sim_out, 'tau_hat_log', 3, t);
     power_w    = extract_sig(sim_out, 'power_log', 1, t);
+    ekf_diag   = extract_sig(sim_out, 'ekf_diag_log', 6, t); % [3sig_p_m, 3sig_att_deg, gb_x, gb_y, gb_z, nis_p]
 
     N = numel(t);
     pos_err_vec = pos - pos_ref;
@@ -67,10 +68,25 @@ function m = compute_flight_metrics(sim_out, cfg)
     max_drift_m = max(pos_err(eval_mask));
     max_tilt_deg = max(tilt_deg(eval_mask));
 
-    % EKF estimation accuracy metrics
-    ekf_pos_err_cm = 100.0 * sqrt(mean(sum((pos_fb(eval_mask,:) - pos(eval_mask,:)).^2, 2)));
+    % EKF estimation accuracy & 3-sigma covariance consistency metrics
+    ekf_pos_err_vec = vecnorm(pos_fb - pos, 2, 2);
+    ekf_pos_err_cm = 100.0 * sqrt(mean(ekf_pos_err_vec(eval_mask).^2));
     ekf_vel_err_mps = sqrt(mean(sum((vel_fb(eval_mask,:) - vel(eval_mask,:)).^2, 2)));
     ekf_att_rmse_deg = sqrt(mean(ekf_att_err_deg(eval_mask).^2));
+
+    ekf_pos_3sig_cm  = 100.0 * ekf_diag(:, 1);
+    ekf_att_3sig_deg = ekf_diag(:, 2);
+    ekf_gbias_est    = ekf_diag(:, 3:5);
+    ekf_nis_p        = ekf_diag(:, 6);
+    ekf_pos_3sig_cov_pct = 100.0 * mean((100.0 * ekf_pos_err_vec(eval_mask)) <= ekf_pos_3sig_cm(eval_mask));
+    ekf_att_3sig_cov_pct = 100.0 * mean(ekf_att_err_deg(eval_mask) <= ekf_att_3sig_deg(eval_mask));
+    idx_120 = 1:2:N;
+    ekf_outliers_rejected = sum(ekf_nis_p(idx_120) > cfg.p_ekf(7));
+    if isfield(cfg, 'true_gyro_bias')
+        ekf_gbias_final_err = norm(ekf_gbias_est(end, :)' - cfg.true_gyro_bias(:));
+    else
+        ekf_gbias_final_err = NaN;
+    end
 
     % Settling time to <= 5 cm band
     band_m = 0.05;
@@ -156,6 +172,10 @@ function m = compute_flight_metrics(sim_out, cfg)
     m.ekf_pos_rmse_cm = ekf_pos_err_cm;
     m.ekf_vel_rmse_mps = ekf_vel_err_mps;
     m.ekf_att_rmse_deg = ekf_att_rmse_deg;
+    m.ekf_pos_3sig_cov_pct = ekf_pos_3sig_cov_pct;
+    m.ekf_att_3sig_cov_pct = ekf_att_3sig_cov_pct;
+    m.ekf_outliers_rejected = ekf_outliers_rejected;
+    m.ekf_gbias_final_err = ekf_gbias_final_err;
 
     m.wall_rise_stag_s = rt_stag;
     m.wall_rise_sync_s = rt_sync;
@@ -181,6 +201,10 @@ function m = compute_flight_metrics(sim_out, cfg)
     m.pos_err = pos_err;
     m.tilt_deg = tilt_deg;
     m.ekf_att_err_deg = ekf_att_err_deg;
+    m.ekf_pos_3sig_cm = ekf_pos_3sig_cm;
+    m.ekf_att_3sig_deg = ekf_att_3sig_deg;
+    m.ekf_gbias_est = ekf_gbias_est;
+    m.ekf_nis_p = ekf_nis_p;
     m.rpm_cmd = rpm_cmd;
     m.rpm = rpm;
     m.wind_vel = wind_vel;

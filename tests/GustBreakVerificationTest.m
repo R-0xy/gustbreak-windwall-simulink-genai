@@ -1,5 +1,5 @@
 classdef GustBreakVerificationTest < matlab.unittest.TestCase
-%GUSTBREAKVERIFICATIONTEST 16-test automated Simulink, Wind-Wall, EKF, C11 SIL & GenAI suite.
+%GUSTBREAKVERIFICATIONTEST 20-test automated Simulink, Wind-Wall, ES-EKF, C11 SIL, Monte Carlo & GenAI suite.
 %
 %   Run via: tests/run_verification.m  or  runtests('tests')
 
@@ -146,13 +146,14 @@ classdef GustBreakVerificationTest < matlab.unittest.TestCase
         end
 
         function test15_CompiledISOC11FirmwareSILBitParityAndWCET(tc)
-            sil = run_c_sil_verification(tc.Seed);
+            sil = run_c_sil_verification(tc.Seed, false);
             for k = 1:numel(sil.records)
                 r = sil.records{k};
                 tc.verifyFalse(r.sim_flipped);
-                tc.verifyLessThan(r.max_rpm_err, 1.5);
-                tc.verifyLessThan(r.max_fhat_err_mN, 0.05);
-                tc.verifyLessThan(r.p99_tick_us, 50.0);
+                tc.verifyLessThan(r.max_rpm_err, 0.20);
+                tc.verifyLessThan(r.rms_rpm_err, 0.02);
+                tc.verifyLessThan(r.max_fhat_err_mN, 0.002);
+                tc.verifyLessThan(r.p99_tick_us, 1.0);
             end
         end
 
@@ -166,6 +167,49 @@ classdef GustBreakVerificationTest < matlab.unittest.TestCase
             [ok_b, v_b] = physical_gate(bad_blue, 'blue_patch', get_drone_params('tello'));
             tc.verifyFalse(ok_b);
             tc.verifyGreaterThanOrEqual(numel(v_b), 3);
+        end
+
+        function test17_ESEKFCovarianceConsistencyAndThreeSigmaBounds(tc)
+            [~, m] = run_single_sim('cf2x', 6, 3, tc.Seed, struct('use_ekf', 1));
+            tc.verifyFalse(m.flipped);
+            tc.verifyLessThan(m.ekf_pos_rmse_cm, 1.5);
+            tc.verifyLessThan(m.ekf_att_rmse_deg, 0.6);
+            tc.verifyGreaterThan(m.ekf_pos_3sig_cov_pct, 95.0);
+            tc.verifyGreaterThan(m.ekf_att_3sig_cov_pct, 95.0);
+            tc.verifyLessThan(m.ekf_gbias_final_err, 0.015);
+        end
+
+        function test18_ESEKFMahalanobisOutlierRejection(tc)
+            [~, m_on]  = run_single_sim('cf2x', 2, 3, tc.Seed, struct('use_ekf', 1, 'uwb_outlier_amp', 0.50, 'chi2_gate_pos', 16.266));
+            [~, m_off] = run_single_sim('cf2x', 2, 3, tc.Seed, struct('use_ekf', 1, 'uwb_outlier_amp', 0.50, 'chi2_gate_pos', 1e9));
+            pk_on  = 100.0 * max(vecnorm(m_on.pos_fb  - m_on.pos,  2, 2));
+            pk_off = 100.0 * max(vecnorm(m_off.pos_fb - m_off.pos, 2, 2));
+            tc.verifyGreaterThanOrEqual(m_on.ekf_outliers_rejected, 30);
+            tc.verifyLessThan(pk_on, 0.25 * pk_off);
+            tc.verifyLessThan(m_on.rmse_cm, 3.0);
+        end
+
+        function test19_PlantUncertainty15PctMassInertiaSurvival(tc)
+            ov_heavy = struct('use_ekf', 1, 'mass_scale', 1.15, 'inertia_scale', 1.15, 'motor_tau_scale', 1.20);
+            ov_light = struct('use_ekf', 1, 'mass_scale', 0.85, 'inertia_scale', 0.85, 'motor_tau_scale', 0.80);
+            [~, m_h] = run_single_sim('cf2x',  6, 3, tc.Seed + 11, ov_heavy);
+            [~, m_l] = run_single_sim('tello', 6, 3, tc.Seed + 22, ov_light);
+            tc.verifyFalse(m_h.flipped);
+            tc.verifyFalse(m_l.flipped);
+            tc.verifyGreaterThan(m_h.min_z_m, 0.30);
+            tc.verifyGreaterThan(m_l.min_z_m, 0.30);
+            tc.verifyLessThan(m_h.rmse_cm, 5.0);
+            tc.verifyLessThan(m_l.rmse_cm, 5.0);
+        end
+
+        function test20_C11SILStaticRAMBudgetAndTiltPriorityFlag(tc)
+            sil = run_c_sil_verification(tc.Seed, false);
+            r = sil.records{1};
+            tc.verifyGreaterThan(r.state_bytes, 0);
+            tc.verifyLessThan(r.state_bytes + r.params_bytes, 1024);
+            % Confirm C11 Mode 4 honors enable_tilt_priority=0 ablation flag cleanly
+            [~, m_no_tp] = run_single_sim('cf2x', 6, 4, tc.Seed, struct('use_ekf', 1, 'enable_tilt_priority', 0, 'enable_airmode', 0));
+            tc.verifyTrue(m_no_tp.flipped || m_no_tp.min_z_m < 0.55);
         end
     end
 end

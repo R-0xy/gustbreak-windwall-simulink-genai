@@ -1,5 +1,5 @@
 function res = run_verification()
-%RUN_VERIFICATION Execute all 16 automated GustBreak matlab.unittest checks.
+%RUN_VERIFICATION Execute all 20 automated GustBreak matlab.unittest checks.
     tests_dir = fileparts(mfilename('fullpath'));
     repo_root = fileparts(tests_dir);
     addpath(fullfile(repo_root, 'src'));
@@ -7,7 +7,7 @@ function res = run_verification()
     addpath(fullfile(repo_root, 'genai_redteam'));
 
     fprintf('\n===========================================================================\n');
-    fprintf('  Running 16 Automated GustBreak Simulink / C11-SIL / EKF / GenAI Tests\n');
+    fprintf('  Running 20 Automated GustBreak Simulink / ES-EKF / C11-SIL / MC / GenAI Tests\n');
     fprintf('===========================================================================\n');
     res = runtests(fullfile(tests_dir, 'GustBreakVerificationTest.m'));
     disp(table(res));

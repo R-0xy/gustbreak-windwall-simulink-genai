@@ -40,16 +40,16 @@ Full structured JSON audit log: [`results/anti_hallucination_audit.json`](../res
 
 ---
 
-## 3. Verified Live Cloud 4-Round Red-Team / Blue-Team Evolution (EKF = ON)
+## 3. Verified Live Cloud 4-Round Red-Team / Blue-Team Evolution (12-State ES-EKF = ON)
 
-Executed live via MATLAB `webwrite()` against **`deepseek-v4.1-flash-1214`** (`reasoning_effort = "high"`, **8 / 8 live cloud calls**, **19,376 total tokens**, **62.05 s total LLM latency**, **zero fallbacks**). Starting from an initial naive AI-drafted controller (`v0_naive`: no DOB, no anti-windup, no Airmode, no geodesic tilt-priority), four escalating adversarial Wind-Wall attacks expose and permanently harden every failure mode across both **27 g CF2X** and **87 g Tello**:
+Proposals generated live via MATLAB `webwrite()` against **`deepseek-v4.1-flash-1214`** (`reasoning_effort = "high"`, **8 / 8 live cloud calls**, **19,376 total tokens**, **62.05 s total LLM latency**, **zero fallbacks**) and deterministically verified against the upgraded 12-State ES-EKF Simulink Oracle. Starting from an initial naive AI-drafted controller (`v0_naive`: no DOB, no anti-windup, no Airmode, no geodesic tilt-priority), four escalating adversarial Wind-Wall attacks expose and permanently harden every failure mode across both **27 g CF2X** and **87 g Tello**:
 
-| Round | Red-Team Wind-Wall Attack (EKF ON) | Before Patch (CF2X / Tello) | Live Blue-Team Patch (`deepseek-v4.1-flash-1214`, `high`) | After Patch (CF2X / Tello / C11-SIL) | Bounded Regression MPS | Live Cloud Request IDs (Red / Blue) |
+| Round | Red-Team Wind-Wall Attack (ES-EKF ON) | Before Patch (CF2X / Tello) | Live Blue-Team Patch (`deepseek-v4.1-flash-1214`, `high`) | After Patch (CF2X / Tello / C11-SIL) | Bounded Regression MPS | Live Cloud Request IDs (Red / Blue) |
 | :---: | :--- | :---: | :--- | :---: | :---: | :--- |
-| **R1** | `ATK-R1`: 2×2 Overdrive Fast-Front Wind-Wall | 54.32 cm / 41.05 cm | `PATCH-B1`: Enable Dual-Channel LESO + Realizable-Wrench Anti-Windup + moderate gains | **3.11 cm / 2.50 cm / 3.35 cm** | **1.000** | `81bf7a73...` / `8a07271d...` |
-| **R2** | `ATK-R2`: 2×4 Annular Shear-Vortex + Dryden + Updraft | 5.30 cm / 4.24 cm | `PATCH-B2`: Motor-Lag-Aware Observer Scaling ($0.28/\tau_m, 0.34/\tau_m$) + higher outer stiffness | **3.53 cm / 3.41 cm / 3.68 cm** | **1.000** | `92753ce7...` / `8d6efa03...` |
-| **R3** | `ATK-R3`: Coupled 168°/80° Gimbal-Lock Drop in Wind-Wall | **CRASH** (-3.98 m) / **CRASH** (-21.62 m) | `PATCH-B3`: Geodesic $SO(3)$ Log Error + Tilt-Prioritized Yaw Blending + Airmode Desaturation + saturation-relieved gains | **3.31 cm (+0.70 m) / 3.42 cm (+0.52 m) / 3.35 cm** | **0.967** | `28b5fdde...` / `43447f58...` |
-| **R4** | `ATK-R4`: Agile 3D Figure-8 in Staggered Vortex-Dryden Corridor | 3.28 cm / 3.22 cm | `PATCH-B4`: Zero-Retune Agile Trajectory Immunity & Float32 C11 SIL Verification | **3.28 cm / 3.22 cm / 3.44 cm** | **0.978** | `0699f8f0...` / `4ba290e7...` |
+| **R1** | `ATK-R1`: 2×2 Overdrive Fast-Front Wind-Wall | 53.90 cm / 40.83 cm | `PATCH-B1`: Enable Dual-Channel LESO + Realizable-Wrench Anti-Windup + moderate gains | **3.07 cm / 2.46 cm / 3.30 cm** | **1.000** | `81bf7a73...` / `8a07271d...` |
+| **R2** | `ATK-R2`: 2×4 Annular Shear-Vortex + Dryden + Updraft | 5.31 cm / 4.25 cm | `PATCH-B2`: Motor-Lag-Aware Observer Scaling ($0.28/\tau_m, 0.34/\tau_m$) + higher outer stiffness | **3.55 cm / 3.43 cm / 3.69 cm** | **1.000** | `92753ce7...` / `8d6efa03...` |
+| **R3** | `ATK-R3`: Coupled 168°/80° Gimbal-Lock Drop in Wind-Wall | **CRASH** (-3.58 m) / **CRASH** (-20.58 m) | `PATCH-B3`: Geodesic $SO(3)$ Log Error + Tilt-Prioritized Yaw Blending + Airmode Desaturation + saturation-relieved gains | **3.19 cm (+0.79 m) / 3.17 cm (+0.60 m) / 3.30 cm** | **0.967** | `28b5fdde...` / `43447f58...` |
+| **R4** | `ATK-R4`: Agile 3D Figure-8 in Staggered Vortex-Dryden Corridor | 3.39 cm / 3.32 cm | `PATCH-B4`: Zero-Retune Agile Trajectory Immunity & Float32 C11 SIL Verification | **3.39 cm / 3.32 cm / 3.52 cm** | **0.978** | `0699f8f0...` / `4ba290e7...` |
 
 Full machine-readable trace (including real cloud request IDs, latency, token breakdowns, and reasoning excerpts — with zero API keys): [`results/redblue_campaign_trace.csv`](../results/redblue_campaign_trace.csv) & [`results/redblue_campaign_trace.json`](../results/redblue_campaign_trace.json).
 
