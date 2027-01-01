@@ -1664,105 +1664,272 @@ function heatColor(norm) {
   return `rgb(${r},${g},${b})`;
 }
 
-function drawQuad(ctx, pos, quat, color, tagLabel, yawCam, pitchCam, tNow) {
+function shadeHex(hex, factor) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round((n & 255) * factor)));
+  return `rgb(${r},${g},${b})`;
+}
+
+// Project a world point and return [sx, sy, depth] (higher depth = closer to camera)
+function project3(x, y, z, yawCam, pitchCam) {
+  const ca = Math.cos(yawCam), sa = Math.sin(yawCam);
+  const xr =  ca * x + sa * y;
+  const yr = -sa * x + ca * y;
+  const cp = Math.cos(pitchCam), sp = Math.sin(pitchCam);
+  const yp = yr * cp - (z - 0.92) * sp;
+  const zp = yr * sp + (z - 0.92) * cp;
+  const scale = 540 / (3.85 - yp * 0.56);
+  return [g3.w * 0.535 + xr * scale, g3.h * 0.595 - zp * scale, yp];
+}
+
+function drawQuad(ctx, pos, quat, color, tagLabel, yawCam, pitchCam, tNow, labelSide = -1) {
   const R = qToR(quat);
-  const zClamped = Math.max(0.02, pos[2]);
+  const zClamped = Math.max(0.03, pos[2]);
   const crashed = pos[2] <= 0.05;
-  const L = 0.165 / Math.SQRT2;
-  const arms = [[L,-L,0],[-L,-L,0],[-L,L,0],[L,L,0]];
+  const cx = pos[0], cy = pos[1], cz = zClamped;
+  const S = 1.72; // Generous CAD visual scale for unmistakable solid-body detail in 1080p video
+
+  // Transform body-frame (FLU) point -> world -> screen + depth
+  const toW = (bx, by, bz) => [
+    cx + S * (R[0][0]*bx + R[0][1]*by + R[0][2]*bz),
+    cy + S * (R[1][0]*bx + R[1][1]*by + R[1][2]*bz),
+    Math.max(0.015, cz + S * (R[2][0]*bx + R[2][1]*by + R[2][2]*bz))
+  ];
+  const toS = (bx, by, bz) => {
+    const w = toW(bx, by, bz);
+    return project3(w[0], w[1], w[2], yawCam, pitchCam);
+  };
+  const rotN = (nx, ny, nz) => [
+    R[0][0]*nx + R[0][1]*ny + R[0][2]*nz,
+    R[1][0]*nx + R[1][1]*ny + R[1][2]*nz,
+    R[2][0]*nx + R[2][1]*ny + R[2][2]*nz
+  ];
+  // Directional key-light in world frame (top-front-left)
+  const lightDot = (n) => Math.max(0.45, Math.min(1.18, 0.72 + 0.32 * n[2] + 0.16 * n[0] - 0.10 * n[1]));
 
   // Ground shadow & dashed altitude drop line
-  const sh = project(pos[0], pos[1], 0.0, yawCam, pitchCam);
-  const hub = project(pos[0], pos[1], zClamped, yawCam, pitchCam);
+  const sh = project3(cx, cy, 0.0, yawCam, pitchCam);
+  const hub = toS(0, 0, 0);
   ctx.save();
   ctx.strokeStyle = color;
   ctx.globalAlpha = 0.28;
-  ctx.lineWidth = 1.2;
+  ctx.lineWidth = 1.3;
   ctx.setLineDash([4, 4]);
   ctx.beginPath(); ctx.moveTo(hub[0], hub[1]); ctx.lineTo(sh[0], sh[1]); ctx.stroke();
   ctx.setLineDash([]);
   ctx.fillStyle = color;
-  ctx.globalAlpha = 0.14;
-  ctx.beginPath(); ctx.ellipse(sh[0], sh[1], 18, 7.5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 0.13;
+  ctx.beginPath(); ctx.ellipse(sh[0], sh[1], 24, 9.5, 0, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 
-  const pts = arms.map(a => {
-    const wx = pos[0] + R[0][0]*a[0] + R[0][1]*a[1];
-    const wy = pos[1] + R[1][0]*a[0] + R[1][1]*a[1];
-    const wz = Math.max(0.02, pos[2] + R[2][0]*a[0] + R[2][1]*a[1]);
-    return { p: project(wx, wy, wz, yawCam, pitchCam), w: [wx, wy, wz] };
-  });
+  // Painter's-algorithm primitive queue for true 3D occlusion even at 168° inverted tumble
+  const prims = [];
+  const addPoly = (ptsB, baseHex, strokeHex, lineW = 0.85, alpha = 1.0, normalB = [0, 0, 1]) => {
+    const sp = ptsB.map(p => toS(p[0], p[1], p[2]));
+    const depth = sp.reduce((acc, p) => acc + p[2], 0) / sp.length;
+    const nw = rotN(normalB[0], normalB[1], normalB[2]);
+    const fill = shadeHex(baseHex, lightDot(nw));
+    prims.push({ depth, draw: () => {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.beginPath();
+      sp.forEach((p, idx) => idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (strokeHex) { ctx.strokeStyle = strokeHex; ctx.lineWidth = lineW; ctx.lineJoin = "round"; ctx.stroke(); }
+      ctx.restore();
+    }});
+  };
 
-  // Translucent 3D tilted spinning rotor disks
-  pts.forEach((m, idx) => {
-    const rRad = 0.072;
-    ctx.save();
-    ctx.beginPath();
-    for (let s = 0; s <= 16; s++) {
-      const ang = (s / 16) * Math.PI * 2;
-      const lx = rRad * Math.cos(ang), ly = rRad * Math.sin(ang);
-      const rx = m.w[0] + R[0][0]*lx + R[0][1]*ly;
-      const ry = m.w[1] + R[1][0]*lx + R[1][1]*ly;
-      const rz = Math.max(0.02, m.w[2] + R[2][0]*lx + R[2][1]*ly);
-      const q = project(rx, ry, rz, yawCam, pitchCam);
-      if (s === 0) ctx.moveTo(q[0], q[1]); else ctx.lineTo(q[0], q[1]);
+  // Helper: 3D solid extruded prism from a 2D polygon in body XY between z0 and z1
+  const addExtrudedPoly = (ringXY, z0, z1, topHex, sideHex, botHex, strokeHex) => {
+    const n = ringXY.length;
+    addPoly(ringXY.map(([x, y]) => [x, y, z0]), botHex, strokeHex, 0.7, 1.0, [0, 0, -1]);
+    addPoly(ringXY.map(([x, y]) => [x, y, z1]), topHex, strokeHex, 0.9, 1.0, [0, 0, 1]);
+    for (let i = 0; i < n; i++) {
+      const a = ringXY[i], b = ringXY[(i + 1) % n];
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy) || 1;
+      addPoly(
+        [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1]],
+        sideHex, strokeHex, 0.65, 1.0, [dy / len, -dx / len, 0]
+      );
     }
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.globalAlpha = 0.14;
-    ctx.fill();
-    ctx.globalAlpha = 0.65;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
-    // Spinning blade glint
-    const spin = tNow * 24 + idx * 1.5;
-    const bx = rRad * Math.cos(spin), by = rRad * Math.sin(spin);
-    const b1 = project(m.w[0]+R[0][0]*bx+R[0][1]*by, m.w[1]+R[1][0]*bx+R[1][1]*by, Math.max(0.02, m.w[2]+R[2][0]*bx+R[2][1]*by), yawCam, pitchCam);
-    const b2 = project(m.w[0]-R[0][0]*bx-R[0][1]*by, m.w[1]-R[1][0]*bx-R[1][1]*by, Math.max(0.02, m.w[2]-R[2][0]*bx-R[2][1]*by), yawCam, pitchCam);
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 1.8;
-    ctx.beginPath(); ctx.moveTo(b1[0], b1[1]); ctx.lineTo(b2[0], b2[1]); ctx.stroke();
-    ctx.restore();
+  };
+
+  // Helper: 3D solid rectangular spar connecting (x0,y0) to (x1,y1) with width hw and height [z0, z1]
+  const addBeam = (x0, y0, x1, y1, hw, z0, z1, topHex, sideHex, strokeHex) => {
+    const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 1;
+    const px = -dy / len * hw, py = dx / len * hw;
+    const ring = [[x0+px, y0+py], [x1+px, y1+py], [x1-px, y1-py], [x0-px, y0-py]];
+    addExtrudedPoly(ring, z0, z1, topHex, sideHex, sideHex, strokeHex);
+  };
+
+  // Helper: 3D cylinder (brushless motor bell / hub)
+  const addCylinder = (mx, my, rad, z0, z1, segs, topHex, sideHex, strokeHex) => {
+    const ring = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      ring.push([mx + rad * Math.cos(a), my + rad * Math.sin(a)]);
+    }
+    addExtrudedPoly(ring, z0, z1, topHex, sideHex, sideHex, strokeHex);
+  };
+
+  const darkSlate = "#163158";
+  const midSlate  = "#274775";
+  const shellTop  = "#f6faff";
+  const shellSide = "#cfe0f6";
+  const accentHex = color;
+
+  // 1. Underside landing skids (4 corner micro-feet + 2 side rails so inverted orientation is unmistakable)
+  [-0.036, 0.036].forEach(sy => {
+    addBeam(-0.044, sy, 0.044, sy, 0.005, -0.034, -0.026, midSlate, darkSlate, "#0d2240");
+    [-0.026, 0.026].forEach(sx => {
+      addBeam(sx - 0.004, sy, sx + 0.004, sy, 0.0045, -0.028, -0.006, midSlate, darkSlate, null);
+    });
   });
 
-  // X-frame arms
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3.8;
-  ctx.lineCap = "round";
-  ctx.beginPath();
-  ctx.moveTo(pts[0].p[0], pts[0].p[1]); ctx.lineTo(pts[2].p[0], pts[2].p[1]);
-  ctx.moveTo(pts[1].p[0], pts[1].p[1]); ctx.lineTo(pts[3].p[0], pts[3].p[1]);
-  ctx.stroke();
+  // 2. Central octagonal carbon/PCB lower deck
+  const oct = [
+    [0.058, 0.022], [0.026, 0.048], [-0.028, 0.048], [-0.056, 0.022],
+    [-0.056, -0.022], [-0.028, -0.048], [0.026, -0.048], [0.058, -0.022]
+  ];
+  addExtrudedPoly(oct, -0.010, 0.004, midSlate, darkSlate, "#0c1d38", "#0b1e3a");
 
-  // Center fuselage hub
-  ctx.fillStyle = "#ffffff";
-  ctx.beginPath(); ctx.arc(hub[0], hub[1], 6.5, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = color; ctx.lineWidth = 2.6; ctx.stroke();
+  // 3. Sculpted LiPo battery / avionics upper canopy + color-coded status dorsal fin
+  const canopy = [
+    [0.046, 0.016], [0.020, 0.032], [-0.024, 0.032], [-0.044, 0.016],
+    [-0.044, -0.016], [-0.024, -0.032], [0.020, -0.032], [0.046, -0.016]
+  ];
+  addExtrudedPoly(canopy, 0.004, 0.026, shellTop, shellSide, midSlate, "#7a9cc7");
+  // Color-coded top identification stripe running along +X axis
+  addBeam(-0.034, 0, 0.034, 0, 0.009, 0.026, 0.030, accentHex, shadeHex(accentHex, 0.82), null);
+
+  // 4. Front heading optical-camera visor (+x_B forward nose cone)
+  addCylinder(0.054, 0, 0.012, 0.002, 0.018, 8, "#075cd6", "#0b3d91", "#ffffff");
+
+  // 5. Four solid 3D tapered arms + brushless motor bells + shrouded prop guards + sculpted twin blades
+  const armDist = 0.132;
+  const motors = [
+    [ armDist / Math.SQRT2, -armDist / Math.SQRT2,  1],
+    [-armDist / Math.SQRT2, -armDist / Math.SQRT2, -1],
+    [-armDist / Math.SQRT2,  armDist / Math.SQRT2,  1],
+    [ armDist / Math.SQRT2,  armDist / Math.SQRT2, -1]
+  ];
+
+  motors.forEach(([mx, my, dir], idx) => {
+    // Solid carbon arm beam + accent trim bar
+    addBeam(0, 0, mx, my, 0.011, -0.008, 0.005, midSlate, darkSlate, "#0c1f3d");
+    addBeam(mx * 0.25, my * 0.25, mx * 0.86, my * 0.86, 0.0045, 0.005, 0.008, accentHex, accentHex, null);
+
+    // 3D cylindrical brushless motor housing + copper stator band + bright metallic bell cap
+    addCylinder(mx, my, 0.017, -0.012, 0.011, 10, "#1c3b66", "#102849", "#0b1e3a");
+    addCylinder(mx, my, 0.018, 0.011, 0.017, 10, "#d97706", "#b45309", null);
+    addCylinder(mx, my, 0.015, 0.017, 0.025, 10, "#dbeafe", "#93b8e8", "#476381");
+
+    // 3D Shrouded prop-guard duct ring (thin elevated collar around rotor)
+    const rGuard = 0.068;
+    const zProp = 0.027;
+    const segs = 20;
+    const guardPts = [];
+    for (let s = 0; s <= segs; s++) {
+      const a = (s / segs) * Math.PI * 2;
+      guardPts.push(toS(mx + rGuard * Math.cos(a), my + rGuard * Math.sin(a), zProp));
+    }
+    const gDepth = guardPts.reduce((acc, p) => acc + p[2], 0) / guardPts.length;
+
+    // Translucent swept rotor motion-blur disk + protective outer shroud ring + sculpted twin airfoil blades
+    const spin = tNow * 22.0 * dir + idx * 1.3;
+    const rBlade = 0.061;
+    const bladePoly = (angOffset) => {
+      const a = spin + angOffset;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const px = -sa, py = ca;
+      return [
+        toS(mx + 0.006*px, my + 0.006*py, zProp + 0.002),
+        toS(mx + rBlade*0.52*ca + 0.011*px, my + rBlade*0.52*sa + 0.011*py, zProp + 0.004),
+        toS(mx + rBlade*ca + 0.005*px, my + rBlade*sa + 0.005*py, zProp + 0.002),
+        toS(mx + rBlade*ca - 0.005*px, my + rBlade*sa - 0.005*py, zProp + 0.002),
+        toS(mx + rBlade*0.52*ca - 0.007*px, my + rBlade*0.52*sa - 0.007*py, zProp + 0.002),
+        toS(mx - 0.006*px, my - 0.006*py, zProp + 0.002)
+      ];
+    };
+    const b1 = bladePoly(0);
+    const b2 = bladePoly(Math.PI);
+    const spinner = toS(mx, my, zProp + 0.005);
+
+    prims.push({ depth: gDepth - 0.015, draw: () => {
+      ctx.save();
+      // Swept translucent rotor disk
+      ctx.beginPath();
+      guardPts.forEach((p, i) => i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.11;
+      ctx.fill();
+      // Shroud ring outer rim
+      ctx.globalAlpha = 0.72;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      // Solid sculpted 2-blade propeller
+      ctx.globalAlpha = 0.88;
+      [b1, b2].forEach(bp => {
+        ctx.beginPath();
+        bp.forEach((p, i) => i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]));
+        ctx.closePath();
+        ctx.fillStyle = idx < 2 ? "#09264e" : "#1e4072";
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 0.6;
+        ctx.stroke();
+      });
+
+      // Bright metallic prop spinner nut
+      ctx.globalAlpha = 1.0;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath(); ctx.arc(spinner[0], spinner[1], 2.8, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#09264e"; ctx.lineWidth = 1.0; ctx.stroke();
+      ctx.restore();
+    }});
+  });
+
+  // Sort all 3D CAD primitives back-to-front (more negative yp is closer to elevated camera)
+  prims.sort((a, b) => b.depth - a.depth);
+  prims.forEach(pr => pr.draw());
 
   // Collective thrust vector (+b3)
-  const pTip = project(pos[0]+0.21*R[0][2], pos[1]+0.21*R[1][2], Math.max(0.02, pos[2]+0.21*R[2][2]), yawCam, pitchCam);
+  const pBase = toS(0, 0, 0.032);
+  const pTip  = toS(0, 0, 0.165);
+  ctx.save();
   ctx.strokeStyle = "#075cd6";
   ctx.lineWidth = 2.4;
-  ctx.beginPath(); ctx.moveTo(hub[0], hub[1]); ctx.lineTo(pTip[0], pTip[1]); ctx.stroke();
-  const angT = Math.atan2(pTip[1] - hub[1], pTip[0] - hub[0]);
+  ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(pBase[0], pBase[1]); ctx.lineTo(pTip[0], pTip[1]); ctx.stroke();
+  const angT = Math.atan2(pTip[1] - pBase[1], pTip[0] - pBase[0]);
   ctx.beginPath();
   ctx.moveTo(pTip[0], pTip[1]);
   ctx.lineTo(pTip[0] - 8*Math.cos(angT - 0.5), pTip[1] - 8*Math.sin(angT - 0.5));
   ctx.moveTo(pTip[0], pTip[1]);
   ctx.lineTo(pTip[0] - 8*Math.cos(angT + 0.5), pTip[1] - 8*Math.sin(angT + 0.5));
   ctx.stroke();
+  ctx.restore();
 
-  // Crisp BreakPoint floating callout tag beside drone
+  // Crisp BreakPoint floating callout tag beside drone (staggered vertically so twin drones never collide)
   const badgeText = crashed ? `${tagLabel} · CRASH` : `${tagLabel} · z=${pos[2].toFixed(2)}m`;
   ctx.font = "700 11px -apple-system, BlinkMacSystemFont, sans-serif";
   const tw = ctx.measureText(badgeText).width + 14;
-  const bx = Math.min(g3.w - tw - 10, Math.max(10, hub[0] + 18));
-  const by = Math.min(g3.h - 28, Math.max(46, hub[1] - 28));
+  const bx = Math.min(g3.w - tw - 10, Math.max(10, hub[0] + 32));
+  const yOff = labelSide < 0 ? -40 : 16;
+  const by = Math.min(g3.h - 28, Math.max(46, hub[1] + yOff));
   ctx.save();
-  ctx.fillStyle = "rgba(255,255,255,0.92)";
+  ctx.fillStyle = "rgba(255,255,255,0.94)";
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1.4;
+  ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.roundRect(bx, by, tw, 22, 6); ctx.fill(); ctx.stroke();
   ctx.fillStyle = color;
   ctx.fillText(badgeText, bx + 7, by + 14.5);
@@ -1916,11 +2083,35 @@ function render() {
     ctx.beginPath(); ctx.moveTo(p1[0], p1[1]); ctx.lineTo(p2[0], p2[1]); ctx.stroke();
   }
 
-  // Crisp 8x8 Programmable Wind-Wall frame & staggered fan cells at x = -1.15 m
-  const wFrame = [
-    project(-1.15, -1.02, 0.16, yawCam, pitchCam), project(-1.15, 1.02, 0.16, yawCam, pitchCam),
-    project(-1.15,  1.02, 2.04, yawCam, pitchCam), project(-1.15, -1.02, 2.04, yawCam, pitchCam)
+  // Crisp 3D Extruded 8x8 Programmable Ducted-Fan Wind-Wall cabinet at x = -1.15 m
+  const wBack = [
+    project(-1.26, -1.04, 0.16, yawCam, pitchCam), project(-1.26, 1.04, 0.16, yawCam, pitchCam),
+    project(-1.26,  1.04, 2.04, yawCam, pitchCam), project(-1.26, -1.04, 2.04, yawCam, pitchCam)
   ];
+  const wFrame = [
+    project(-1.15, -1.04, 0.16, yawCam, pitchCam), project(-1.15, 1.04, 0.16, yawCam, pitchCam),
+    project(-1.15,  1.04, 2.04, yawCam, pitchCam), project(-1.15, -1.04, 2.04, yawCam, pitchCam)
+  ];
+  // Cabinet top & side thickness plates for solid 3D industrial feel
+  ctx.fillStyle = "#dbeafe";
+  ctx.beginPath();
+  ctx.moveTo(wBack[3][0], wBack[3][1]); ctx.lineTo(wBack[2][0], wBack[2][1]);
+  ctx.lineTo(wFrame[2][0], wFrame[2][1]); ctx.lineTo(wFrame[3][0], wFrame[3][1]); ctx.closePath();
+  ctx.fill(); ctx.strokeStyle = "#5b8fd9"; ctx.lineWidth = 1.4; ctx.stroke();
+
+  ctx.fillStyle = "#bfd6f6";
+  ctx.beginPath();
+  ctx.moveTo(wBack[0][0], wBack[0][1]); ctx.lineTo(wFrame[0][0], wFrame[0][1]);
+  ctx.lineTo(wFrame[3][0], wFrame[3][1]); ctx.lineTo(wBack[3][0], wBack[3][1]); ctx.closePath();
+  ctx.fill(); ctx.strokeStyle = "#5b8fd9"; ctx.lineWidth = 1.4; ctx.stroke();
+
+  // Floor stand legs
+  [-0.92, 0.92].forEach(ly => {
+    const tL = project(-1.20, ly, 0.16, yawCam, pitchCam), bL = project(-1.20, ly, 0.0, yawCam, pitchCam);
+    ctx.strokeStyle = "#163158"; ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.moveTo(tL[0], tL[1]); ctx.lineTo(bL[0], bL[1]); ctx.stroke();
+  });
+
   ctx.fillStyle = "#ffffff";
   ctx.beginPath();
   ctx.moveTo(wFrame[0][0], wFrame[0][1]);
@@ -1932,6 +2123,7 @@ function render() {
     for (let c = 0; c < 8; c++) {
       const y0 = -0.98 + (c / 8) * 1.96, y1 = -0.98 + ((c+1) / 8) * 1.96;
       const z0 =  0.20 + (r / 8) * 1.80, z1 =  0.20 + ((r+1) / 8) * 1.80;
+      const ym = 0.5 * (y0 + y1), zm = 0.5 * (z0 + z1);
       const pId = (r % 2) * 2 + (c % 2);
       const pulse = 0.08 * Math.sin(tNow * 7.0 + pId * 1.5);
       const vCell = (uStag / 10.0) * (0.90 + 0.14 * (1 - r / 7)) + pulse;
@@ -1943,8 +2135,25 @@ function render() {
       ctx.moveTo(q0[0], q0[1]); ctx.lineTo(q1[0], q1[1]);
       ctx.lineTo(q2[0], q2[1]); ctx.lineTo(q3[0], q3[1]); ctx.closePath();
       ctx.fill();
-      ctx.globalAlpha = 0.75;
-      ctx.strokeStyle = "#8cb4ec"; ctx.lineWidth = 0.8; ctx.stroke();
+      ctx.globalAlpha = 0.72;
+      ctx.strokeStyle = "#8cb4ec"; ctx.lineWidth = 0.75; ctx.stroke();
+
+      // Ducted circular impeller shroud & central motor hub inside each fan cell
+      const rY = (y1 - y0) * 0.38, rZ = (z1 - z0) * 0.38;
+      ctx.beginPath();
+      for (let s = 0; s <= 10; s++) {
+        const a = (s / 10) * Math.PI * 2;
+        const fp = project(-1.148, ym + rY * Math.cos(a), zm + rZ * Math.sin(a), yawCam, pitchCam);
+        if (s === 0) ctx.moveTo(fp[0], fp[1]); else ctx.lineTo(fp[0], fp[1]);
+      }
+      ctx.closePath();
+      ctx.globalAlpha = 0.42;
+      ctx.strokeStyle = vCell > 0.55 ? "#ffffff" : "#09264e";
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+      const hubF = project(-1.146, ym, zm, yawCam, pitchCam);
+      ctx.fillStyle = vCell > 0.55 ? "rgba(255,255,255,0.68)" : "rgba(9,38,78,0.45)";
+      ctx.beginPath(); ctx.arc(hubF[0], hubF[1], 1.6, 0, Math.PI * 2); ctx.fill();
     }
   }
   ctx.globalAlpha = 1.0;
@@ -2006,8 +2215,8 @@ function render() {
   // Draw twin 3D quadrotors with short clear tags
   const shortA = sc.label_a.includes("Before") ? "Before B3" : (sc.label_a.includes("LQI") ? "LQI" : "PID");
   const shortB = sc.label_b.includes("After") ? "After B3" : "Geo-LESO";
-  drawQuad(ctx, sc.pos_a[k], sc.quat_a[k], "#c81e3a", shortA, yawCam, pitchCam, tNow);
-  drawQuad(ctx, sc.pos_b[k], sc.quat_b[k], "#02846b", shortB, yawCam, pitchCam, tNow);
+  drawQuad(ctx, sc.pos_a[k], sc.quat_a[k], "#c81e3a", shortA, yawCam, pitchCam, tNow,  1);
+  drawQuad(ctx, sc.pos_b[k], sc.quat_b[k], "#02846b", shortB, yawCam, pitchCam, tNow, -1);
 
   // 2. 8x8 Fan Wall Heatmap
   const ch = gH.ctx;
